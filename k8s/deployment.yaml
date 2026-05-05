@@ -1,0 +1,385 @@
+# ═══════════════════════════════════════════════════════════════════
+# ShopEase — Full Kubernetes Deployment
+# ═══════════════════════════════════════════════════════════════════
+
+# ── Namespace ──────────────────────────────────────────────────────
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shopease
+
+---
+# ── ConfigMap ──────────────────────────────────────────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shopease-config
+  namespace: shopease
+data:
+  NODE_ENV: "production"
+  PORT: "5000"
+  MONGO_URI: "mongodb://shopease-mongodb:27017/shopease"
+  FRONTEND_URL: "*"
+
+---
+# ── Secret ────────────────────────────────────────────────────────
+apiVersion: v1
+kind: Secret
+metadata:
+  name: shopease-secret
+  namespace: shopease
+type: Opaque
+stringData:
+  JWT_SECRET: "shopease-super-secret-jwt-key-change-in-prod"
+
+---
+# ══════════════════════════════════════════════════════════════════
+# MONGODB
+# ══════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopease-mongodb
+  namespace: shopease
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shopease-mongodb
+  template:
+    metadata:
+      labels:
+        app: shopease-mongodb
+    spec:
+      containers:
+        - name: mongodb
+          image: mongo:7-jammy
+          ports:
+            - containerPort: 27017
+          volumeMounts:
+            - name: mongo-storage
+              mountPath: /data/db
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "100m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+      volumes:
+        - name: mongo-storage
+          persistentVolumeClaim:
+            claimName: mongo-pvc
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mongo-pvc
+  namespace: shopease
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shopease-mongodb
+  namespace: shopease
+spec:
+  selector:
+    app: shopease-mongodb
+  ports:
+    - port: 27017
+      targetPort: 27017
+  type: ClusterIP
+
+---
+# ══════════════════════════════════════════════════════════════════
+# BACKEND
+# ══════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopease-backend
+  namespace: shopease
+  labels:
+    app: shopease-backend
+    version: v1
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: shopease-backend
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: shopease-backend
+        version: v1
+    spec:
+      containers:
+        - name: backend
+          image: your-dockerhub/shopease-backend:latest
+          ports:
+            - containerPort: 5000
+          envFrom:
+            - configMapRef:
+                name: shopease-config
+          env:
+            - name: JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: shopease-secret
+                  key: JWT_SECRET
+          resources:
+            requests:
+              memory: "128Mi"
+              cpu: "100m"
+            limits:
+              memory: "256Mi"
+              cpu: "500m"
+          livenessProbe:
+            httpGet:
+              path: /api/health
+              port: 5000
+            initialDelaySeconds: 20
+            periodSeconds: 20
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /api/health
+              port: 5000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          volumeMounts:
+            - name: log-volume
+              mountPath: /app/logs
+      volumes:
+        - name: log-volume
+          emptyDir: {}
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shopease-backend
+  namespace: shopease
+spec:
+  selector:
+    app: shopease-backend
+  ports:
+    - port: 5000
+      targetPort: 5000
+  type: ClusterIP
+
+---
+# Horizontal Pod Autoscaler for backend
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: shopease-backend-hpa
+  namespace: shopease
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: shopease-backend
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70
+
+---
+# ══════════════════════════════════════════════════════════════════
+# FRONTEND
+# ══════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopease-frontend
+  namespace: shopease
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: shopease-frontend
+  template:
+    metadata:
+      labels:
+        app: shopease-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: your-dockerhub/shopease-frontend:latest
+          ports:
+            - containerPort: 80
+          resources:
+            requests:
+              memory: "64Mi"
+              cpu: "50m"
+            limits:
+              memory: "128Mi"
+              cpu: "200m"
+          livenessProbe:
+            httpGet:
+              path: /
+              port: 80
+            initialDelaySeconds: 10
+            periodSeconds: 15
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shopease-frontend-svc
+  namespace: shopease
+spec:
+  selector:
+    app: shopease-frontend
+  ports:
+    - port: 80
+      targetPort: 80
+  type: LoadBalancer
+
+---
+# ══════════════════════════════════════════════════════════════════
+# ELASTICSEARCH
+# ══════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopease-elasticsearch
+  namespace: shopease
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shopease-elasticsearch
+  template:
+    metadata:
+      labels:
+        app: shopease-elasticsearch
+    spec:
+      initContainers:
+        - name: fix-permissions
+          image: busybox
+          command: ["sh", "-c", "chown -R 1000:1000 /usr/share/elasticsearch/data"]
+          volumeMounts:
+            - name: es-data
+              mountPath: /usr/share/elasticsearch/data
+      containers:
+        - name: elasticsearch
+          image: docker.elastic.co/elasticsearch/elasticsearch:8.11.1
+          ports:
+            - containerPort: 9200
+          env:
+            - name: discovery.type
+              value: single-node
+            - name: ES_JAVA_OPTS
+              value: "-Xms512m -Xmx512m"
+            - name: xpack.security.enabled
+              value: "false"
+          resources:
+            requests:
+              memory: "1Gi"
+              cpu: "500m"
+            limits:
+              memory: "1.5Gi"
+              cpu: "1000m"
+          volumeMounts:
+            - name: es-data
+              mountPath: /usr/share/elasticsearch/data
+      volumes:
+        - name: es-data
+          persistentVolumeClaim:
+            claimName: es-pvc
+
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: es-pvc
+  namespace: shopease
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 10Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shopease-elasticsearch
+  namespace: shopease
+spec:
+  selector:
+    app: shopease-elasticsearch
+  ports:
+    - port: 9200
+      targetPort: 9200
+  type: ClusterIP
+
+---
+# ══════════════════════════════════════════════════════════════════
+# KIBANA
+# ══════════════════════════════════════════════════════════════════
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shopease-kibana
+  namespace: shopease
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shopease-kibana
+  template:
+    metadata:
+      labels:
+        app: shopease-kibana
+    spec:
+      containers:
+        - name: kibana
+          image: docker.elastic.co/kibana/kibana:8.11.1
+          ports:
+            - containerPort: 5601
+          env:
+            - name: ELASTICSEARCH_HOSTS
+              value: http://shopease-elasticsearch:9200
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "200m"
+            limits:
+              memory: "1Gi"
+              cpu: "500m"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shopease-kibana-svc
+  namespace: shopease
+spec:
+  selector:
+    app: shopease-kibana
+  ports:
+    - port: 5601
+      targetPort: 5601
+  type: LoadBalancer
