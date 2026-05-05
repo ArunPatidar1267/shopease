@@ -10,12 +10,18 @@ const CAT_ICONS  = { Electronics: "💻", Clothing: "👕", Books: "📚", Home:
 export default function Home() {
   const [featured, setFeatured] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [catIndex, setCatIndex] = useState(0);
 
   useEffect(() => {
     API.get("/products/featured")
       .then((r) => setFeatured(r.data))
       .catch(() => {})
       .finally(() => setLoading(false));
+
+    const interval = setInterval(() => {
+      setCatIndex((prev) => (prev + 1) % CATEGORIES.length);
+    }, 3000);
+    return () => clearInterval(interval);
   }, []);
 
   return (
@@ -31,7 +37,15 @@ export default function Home() {
           <p>Premium products across Electronics, Fashion, Books & more — shipped fast, priced right.</p>
           <div className="hero-cta">
             <Link to="/shop" className="btn-primary">Shop Now →</Link>
-            <Link to="/shop?category=Electronics" className="btn-ghost">View Electronics</Link>
+            <div className="cat-slider-container">
+              <Link 
+                to={`/shop?category=${CATEGORIES[catIndex]}`} 
+                className="btn-ghost cat-slide"
+                key={CATEGORIES[catIndex]}
+              >
+                View {CATEGORIES[catIndex]}
+              </Link>
+            </div>
           </div>
           <div className="hero-stats">
             <div className="stat"><strong>20+</strong><span>Products</span></div>
